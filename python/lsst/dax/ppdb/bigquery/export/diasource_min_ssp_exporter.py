@@ -187,6 +187,8 @@ class DiaSourceMinSspExporter:
                 pubsub_message=data,
             )
             return
+        # The format's "Z" means the time is in UTC.
+        promotion_time = promotion_time.replace(tzinfo=UTC)
         folder = promotion_time.strftime("%Y%m%dT%H%M%SZ")
         log_fields["gcs_folder"] = folder
 
