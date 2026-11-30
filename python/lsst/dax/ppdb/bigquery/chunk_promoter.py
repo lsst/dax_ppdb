@@ -225,7 +225,7 @@ class ChunkPromoter:
         Any failure to publish is logged, not raised, because the promotion
         is already saved. The message can then be published again by hand.
         """
-        message = {"promotion_time": promotion_time.strftime("%Y-%m-%dT%H:%M:%SZ")}
+        message = {"promotion_time": promotion_time.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")}
         try:
             self._publisher.publish(message).result()
         except (GoogleAPIError, GoogleAuthError, TimeoutError) as e:
