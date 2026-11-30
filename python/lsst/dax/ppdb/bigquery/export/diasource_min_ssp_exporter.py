@@ -48,7 +48,7 @@ def string_to_bigquery_compression(value: str) -> str:
     Parameters
     ----------
     value
-        Name of the compression type, in any case, such as ``snappy``.
+        Name of the compression type, such as ``snappy``, case-insensitive.
 
     Returns
     -------
