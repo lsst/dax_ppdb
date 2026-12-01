@@ -142,9 +142,14 @@ class StorageClient:
 
         Raises
         ------
+        ValueError
+            Raised if ``gcs_prefix`` is empty or `None`, which would delete
+            every object in the bucket.
         DeleteError
             Raised if listing or deleting the objects fails.
         """
+        if not gcs_prefix:
+            raise ValueError("Refusing to delete with an empty prefix, which would delete the whole bucket")
         # The listing is fetched lazily, so it is read fully here to keep
         # listing errors separate from delete errors.
         try:
