@@ -30,6 +30,7 @@ from typing import Any
 from cloudevents.http import CloudEvent
 from google.cloud import bigquery
 from google.cloud.bigquery.retry import DEFAULT_RETRY
+from pyarrow import parquet
 from pydantic import BaseModel
 
 from ...gcp import CloudEventLogger, DecodeMessageDataError, StorageClient, decode_message_data
@@ -73,6 +74,21 @@ def string_to_bigquery_compression(value: str) -> str:
         raise ValueError(f"Unknown BigQuery compression type: {value}") from None
 
 
+class _ManifestFile(BaseModel):
+    """Entry for one Parquet file in an export's manifest."""
+
+    name: str
+    """Name of the file in the export's folder."""
+
+    crc32c: str
+    """CRC32C checksum of the file, base64-encoded, as Cloud Storage reports
+    it.
+    """
+
+    row_count: int
+    """Number of rows in the file."""
+
+
 class _Manifest(BaseModel):
     """Contents of the ``manifest.json`` written last in each export's
     folder.
@@ -81,7 +97,9 @@ class _Manifest(BaseModel):
     -----
     ``row_count`` and ``file_count`` come from BigQuery's statistics for the
     export job, so a reader can check the files found in the folder against
-    them.
+    them. Each file's checksum is the CRC32C that Cloud Storage keeps for
+    the object, and its row count is read from the file's Parquet footer, so
+    neither needs the whole file to be downloaded.
     """
 
     exported_at: datetime
@@ -92,6 +110,11 @@ class _Manifest(BaseModel):
 
     file_count: int
     """Number of Parquet files written."""
+
+    files: list[_ManifestFile]
+    """Entries for the Parquet files, which is empty if the table had no
+    rows.
+    """
 
 
 class DiaSourceMinSspExporter:
@@ -124,10 +147,12 @@ class DiaSourceMinSspExporter:
     failed export is only logged.
 
     A message for a folder that already has a manifest is skipped, so a
-    finished export is never overwritten. An empty table is also skipped.
-    The export normally runs after a promotion, so the table shouldn't be
-    empty, but it can be in certain cases. Otherwise the folder's objects,
+    finished export is never overwritten. Otherwise the folder's objects,
     left by a failed or interrupted export, are deleted before exporting.
+
+    If the table is empty, a manifest with no files is written instead, and
+    a warning is logged. The export normally runs after a promotion, so the
+    table shouldn't be empty, but it can be in certain cases.
     """
 
     def __init__(
@@ -218,7 +243,8 @@ class DiaSourceMinSspExporter:
         -----
         The row and file counts are read from the job's
         ``exportDataStatistics``, which the BigQuery client doesn't expose
-        through its public API.
+        through its public API. Each file's row count is read from its
+        Parquet footer, with ranged reads of the object.
         """
         if self._storage.bucket.blob(f"{folder}/manifest.json").exists():
             logger.log_event(
@@ -228,6 +254,10 @@ class DiaSourceMinSspExporter:
             )
             return
 
+        # Delete any files left by a failed or interrupted export.
+        self._storage.delete_recursive(f"{folder}/")
+
+        export_time = datetime.now(UTC).replace(microsecond=0)
         table = self._config.fqn_for(DatasetType.PUBLIC, "DiaSource")
         count_rows = self._client.query(
             f"SELECT COUNT(*) AS row_count FROM `{table}`",
@@ -238,16 +268,14 @@ class DiaSourceMinSspExporter:
         if next(iter(count_rows)).row_count == 0:
             logger.log_event(
                 logging.WARNING,
-                "The DiaSource table is empty, so it isn't exported",
+                "The DiaSource table is empty, so a manifest with no files is written",
                 "diasource_empty",
                 table=table,
             )
+            manifest = _Manifest(exported_at=export_time, row_count=0, file_count=0, files=[])
+            self._storage.upload_from_string(f"{folder}/manifest.json", manifest.model_dump_json(indent=2))
             return
 
-        # Delete any files left by a failed or interrupted export.
-        self._storage.delete_recursive(f"{folder}/")
-
-        export_time = datetime.now(UTC).replace(microsecond=0)
         uri = f"gs://{self._bucket}/{folder}/part-*.parquet"
         columns = ", ".join(f"`{column}`" for column in _COLUMNS)
         export_job = self._client.query(
@@ -268,11 +296,22 @@ class DiaSourceMinSspExporter:
         )
         export_job.result(retry=self._retry)
 
+        files = []
+        for blob in self._storage.bucket.list_blobs(prefix=f"{folder}/part-"):
+            with blob.open("rb") as parquet_file:
+                file_row_count = parquet.read_metadata(parquet_file).num_rows
+            files.append(
+                _ManifestFile(
+                    name=blob.name.removeprefix(f"{folder}/"), crc32c=blob.crc32c, row_count=file_row_count
+                )
+            )
+
         statistics = export_job._properties["statistics"]["query"]["exportDataStatistics"]
         manifest = _Manifest(
             exported_at=export_time,
             row_count=int(statistics["rowCount"]),
             file_count=int(statistics["fileCount"]),
+            files=files,
         )
         self._storage.upload_from_string(f"{folder}/manifest.json", manifest.model_dump_json(indent=2))
 
