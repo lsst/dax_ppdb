@@ -306,6 +306,8 @@ class DiaSourceMinSspExporter:
                 )
             )
 
+        # _properties isn't a public interface, but it's the easiest way to
+        # get the export's counts for now.
         statistics = export_job._properties["statistics"]["query"]["exportDataStatistics"]
         manifest = _Manifest(
             exported_at=export_time,
