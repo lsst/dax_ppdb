@@ -40,6 +40,7 @@ def _create_test_update_records(apdb_replica_chunk: int = 0) -> UpdateRecords:
     # Hardcode time values.
     test_update_time_ns = 1640995200000000000  # 2022-01-01 00:00:00 UTC in nanoseconds
     test_mjd_tai = 59580.0  # Corresponding MJD TAI for 2022-01-01
+    validity_start_mjd_tai = 59589.0  # One day before test_mjd_tai
 
     # Reassign DIASource to different DIAObject.
     records.append(
@@ -102,6 +103,7 @@ def _create_test_update_records(apdb_replica_chunk: int = 0) -> UpdateRecords:
             update_time_ns=test_update_time_ns,
             update_order=4,
             diaObjectId=200001,
+            validityStartMjdTai=validity_start_mjd_tai,
             validityEndMjdTai=test_mjd_tai,
             nDiaSources=5,
             ra=45.0,
@@ -115,6 +117,7 @@ def _create_test_update_records(apdb_replica_chunk: int = 0) -> UpdateRecords:
             update_time_ns=test_update_time_ns,
             update_order=5,
             diaObjectId=200002,
+            validityStartMjdTai=validity_start_mjd_tai,
             nDiaSources=10,
             ra=45.0,
             dec=-30.0,
@@ -142,6 +145,7 @@ def _create_test_update_records(apdb_replica_chunk: int = 0) -> UpdateRecords:
             update_time_ns=test_update_time_ns - 1000000000,  # 1 second earlier
             update_order=5,
             diaObjectId=200002,
+            validityStartMjdTai=validity_start_mjd_tai,
             nDiaSources=8,  # Different value but older timestamp
             ra=45.0,
             dec=-30.0,

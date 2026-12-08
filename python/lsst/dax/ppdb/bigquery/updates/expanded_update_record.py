@@ -44,7 +44,7 @@ class ExpandedUpdateRecord(BaseModel):
         description=("Logical target table for the update (e.g., 'DiaObject', 'DiaSource')."),
     )
 
-    record_id: tuple[int, ...] = Field(
+    record_id: tuple[int | float, ...] = Field(
         ...,
         description=(
             "Identifier of the record being updated. For update types with a single record ID, this "

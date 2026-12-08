@@ -143,6 +143,7 @@ class ExpandedUpdateRecordTestCase(unittest.TestCase):
             update_time_ns=self.update_time_ns,
             update_order=5,
             diaObjectId=200002,
+            validityStartMjdTai=60000.0,
             nDiaSources=10,
             ra=45.0,
             dec=-30.0,
@@ -155,7 +156,7 @@ class ExpandedUpdateRecordTestCase(unittest.TestCase):
 
         expanded_record = expanded[0]
         self.assertEqual(expanded_record.table_name, "DiaObject")
-        self.assertEqual(expanded_record.record_id, (200002,))
+        self.assertEqual(expanded_record.record_id, (200002, 60000.0))
         self.assertEqual(expanded_record.field_name, "nDiaSources")
         self.assertEqual(expanded_record.field_value, 10)
 
@@ -165,6 +166,7 @@ class ExpandedUpdateRecordTestCase(unittest.TestCase):
             update_time_ns=self.update_time_ns,
             update_order=4,
             diaObjectId=200001,
+            validityStartMjdTai=self.update_time.tai.mjd - 1.0,
             validityEndMjdTai=self.update_time.tai.mjd,
             nDiaSources=5,
             ra=45.0,
@@ -180,14 +182,14 @@ class ExpandedUpdateRecordTestCase(unittest.TestCase):
         first_record = expanded[0]
         self.assertIsInstance(first_record, ExpandedUpdateRecord)
         self.assertEqual(first_record.table_name, "DiaObject")
-        self.assertEqual(first_record.record_id, (200001,))
+        self.assertEqual(first_record.record_id, (200001, self.update_time.tai.mjd - 1.0))
         self.assertEqual(first_record.field_name, "validityEndMjdTai")
         self.assertEqual(first_record.field_value, self.update_time.tai.mjd)
 
         # Check second expanded record (nDiaSources)
         second_record = expanded[1]
         self.assertEqual(second_record.table_name, "DiaObject")
-        self.assertEqual(second_record.record_id, (200001,))
+        self.assertEqual(second_record.record_id, (200001, self.update_time.tai.mjd - 1.0))
         self.assertEqual(second_record.field_name, "nDiaSources")
         self.assertEqual(second_record.field_value, 5)
 
@@ -255,14 +257,14 @@ class ExpandedUpdateRecordTestCase(unittest.TestCase):
                 test_update_time_ns,
             ),
             # From ApdbCloseDiaObjectValidityRecord (update_order=4)
-            ("DiaObject", (200001,), "validityEndMjdTai", test_mjd_tai, 4, test_update_time_ns),
-            ("DiaObject", (200001,), "nDiaSources", 5, 4, test_update_time_ns),
+            ("DiaObject", (200001, 59589.0), "validityEndMjdTai", test_mjd_tai, 4, test_update_time_ns),
+            ("DiaObject", (200001, 59589.0), "nDiaSources", 5, 4, test_update_time_ns),
             # From ApdbUpdateNDiaSourcesRecord (update_order=5)
-            ("DiaObject", (200002,), "nDiaSources", 10, 5, test_update_time_ns),
+            ("DiaObject", (200002, 59589.0), "nDiaSources", 10, 5, test_update_time_ns),
             # From duplicate ApdbReassignDiaSourceToDiaObjectRecord
             ("DiaSource", (100001,), "diaObjectId", 400001, 0, test_update_time_ns + 1000000000),
             # From duplicate ApdbUpdateNDiaSourcesRecord (earlier timestamp)
-            ("DiaObject", (200002,), "nDiaSources", 8, 5, test_update_time_ns - 1000000000),
+            ("DiaObject", (200002, 59589.0), "nDiaSources", 8, 5, test_update_time_ns - 1000000000),
         ]
 
         for i, (table_name, record_id, field_name, field_value, update_order, update_time_ns) in enumerate(
