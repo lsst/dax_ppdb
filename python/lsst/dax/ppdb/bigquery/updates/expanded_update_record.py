@@ -44,7 +44,7 @@ class ExpandedUpdateRecord(BaseModel):
         description=("Logical target table for the update (e.g., 'DiaObject', 'DiaSource')."),
     )
 
-    record_id: tuple[int | float, ...] = Field(
+    record_id: tuple[int, ...] = Field(
         ...,
         description=(
             "Identifier of the record being updated. For update types with a single record ID, this "
@@ -98,7 +98,10 @@ class ExpandedUpdateRecord(BaseModel):
             One expanded record per field being updated.
         """
         table_name = update_record.apdb_table.value
-        record_id_values = tuple(value for _, value in update_record.record_id())
+        # Only integer ID values are kept. Float values, such as
+        # validityStartMjdTai, are not yet supported by promotion and are
+        # dropped. DM-57337 will add them.
+        record_id_values = tuple(value for _, value in update_record.record_id() if isinstance(value, int))
         return [
             cls(
                 table_name=table_name,
