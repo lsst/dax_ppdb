@@ -19,12 +19,14 @@
 # You should have received a copy of the GNU General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
+import logging
 import os
 from collections.abc import Callable
 from functools import wraps
 from typing import ParamSpec, TypeVar
 
 import sentry_sdk
+from sentry_sdk.integrations.logging import LoggingIntegration
 
 P = ParamSpec("P")
 R = TypeVar("R")
@@ -33,8 +35,23 @@ __all__ = ["cloud_run_initialize_sentry", "flush_sentry"]
 
 
 def cloud_run_initialize_sentry() -> None:
-    """Initialize Sentry and add tags for Cloud Run workloads."""
-    _ = sentry_sdk.init()
+    """Initialize Sentry and add tags for Cloud Run workloads.
+
+    Enable the logging integration by and configure it to report any
+    error-level logs.
+    """
+    _ = sentry_sdk.init(
+        integrations=[
+            LoggingIntegration(
+                # Don't use Sentry's logs ingestion
+                level=None,
+                # Capture INFO and above as breadcrumbs on Sentry events
+                breadcrumb_level=logging.INFO,
+                # Send ERROR-level log messages as events
+                event_level=logging.ERROR,
+            ),
+        ],
+    )
 
     # These are all of the possible env vars that we would want in functions,
     # services, and jobs. They won't all be available in each type of workload,
