@@ -243,22 +243,14 @@ class ChunkPromoterTestCase(PostgresMixin, unittest.TestCase):
         with update records applied, then compares it against the actual
         internal DataFrame.
         """
-        # Keys used by MERGE SQL to match update records to rows.
-        merge_match_keys: dict[str, tuple[str, ...]] = {
-            "DiaObject": ("diaObjectId",),
+        primary_keys: dict[str, tuple[str, ...]] = {
+            "DiaObject": ("diaObjectId", "validityStartMjdTai"),
             "DiaSource": ("diaSourceId",),
             "DiaForcedSource": ("diaObjectId", "visit", "detector"),
         }
 
-        # Columns that uniquely identify a row for comparison. DiaObject uses
-        # a composite key because the same diaObjectId can appear with
-        # different validity intervals.
-        unique_row_keys = dict(merge_match_keys)
-        unique_row_keys["DiaObject"] = ("diaObjectId", "validityStartMjdTai")
-
         for table_name in self.TABLE_NAMES:
-            sort_columns = list(unique_row_keys[table_name])
-            match_columns = list(merge_match_keys[table_name])
+            sort_columns = list(primary_keys[table_name])
 
             # Build expected rows from staging with update records applied.
             expected_rows = []
@@ -270,7 +262,8 @@ class ChunkPromoterTestCase(PostgresMixin, unittest.TestCase):
                 if update.table_name != table_name or update.field_value is None:
                     continue
                 for row in expected_rows:
-                    if tuple(row[col] for col in match_columns) == update.record_id:
+                    # Apply the update if the row matches its record ID.
+                    if all(row[col] == value for col, value in update.record_id.items()):
                         row[update.field_name] = update.field_value
 
             # Convert to DataFrames, sort, and compare.

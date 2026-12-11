@@ -29,7 +29,7 @@ from typing import Any
 from google.cloud import bigquery
 
 from ..ppdb_bigquery_config import DatasetType, PpdbBigQueryConfig
-from .expanded_update_record import ExpandedUpdateRecord
+from .expanded_update_record import ExpandedUpdateRecord, RecordId
 
 
 class ExpandedUpdatesTable:
@@ -71,20 +71,20 @@ class ExpandedUpdatesTable:
         return self._latest_only_fqn
 
     @staticmethod
-    def _make_record_key(record_id: Iterable[int]) -> str:
-        """Make a string key from a list of integer ID values.
+    def _make_record_key(record_id: RecordId) -> str:
+        """Make a string key from a record ID.
 
         Parameters
         ----------
         record_id
-            The record ID as an iterable of integers.
+            The record ID, as a mapping from each key column to its value.
 
         Returns
         -------
         `str`
             The record ID values joined by ``"-"``.
         """
-        return "-".join(str(x) for x in record_id)
+        return "-".join(str(value) for value in record_id.values())
 
     def create(self, drop_if_exists: bool = False) -> bigquery.Table:
         """Create the expanded updates table.
@@ -109,7 +109,7 @@ class ExpandedUpdatesTable:
         schema: list[bigquery.SchemaField] = [
             bigquery.SchemaField("apdb_replica_chunk", "INT64", mode="REQUIRED"),
             bigquery.SchemaField("table_name", "STRING", mode="REQUIRED"),
-            bigquery.SchemaField("record_id", "INT64", mode="REPEATED"),
+            bigquery.SchemaField("record_id", "JSON", mode="REQUIRED"),
             bigquery.SchemaField("record_key", "STRING", mode="REQUIRED"),
             bigquery.SchemaField("field_name", "STRING", mode="REQUIRED"),
             bigquery.SchemaField("value_json", "JSON", mode="REQUIRED"),

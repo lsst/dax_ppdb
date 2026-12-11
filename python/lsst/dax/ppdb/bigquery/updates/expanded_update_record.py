@@ -21,13 +21,19 @@
 
 from __future__ import annotations
 
-__all__ = ["ExpandedUpdateRecord"]
+__all__ = ["ExpandedUpdateRecord", "RecordId"]
 
 from typing import Any
 
 from pydantic import BaseModel, Field
 
-from lsst.dax.apdb import ApdbUpdateRecord
+from lsst.dax.apdb import ApdbTables, ApdbUpdateRecord
+
+type RecordId = dict[str, int | float]
+"""Identifier of an updated record, mapping each key column to its value.
+Values are int or float, the types that ``ApdbUpdateRecord.record_id()``
+allows.
+"""
 
 
 class ExpandedUpdateRecord(BaseModel):
@@ -44,12 +50,11 @@ class ExpandedUpdateRecord(BaseModel):
         description=("Logical target table for the update (e.g., 'DiaObject', 'DiaSource')."),
     )
 
-    record_id: tuple[int, ...] = Field(
+    record_id: RecordId = Field(
         ...,
         description=(
-            "Identifier of the record being updated. For update types with a single record ID, this "
-            "will be a tuple of one element. For updates on records with a composite key "
-            "(e.g., DiaForcedSource), this will include all components of the key, in order."
+            "Identifier of the record being updated, as a mapping from each key column to its value, "
+            "in order."
         ),
     )
 
@@ -79,6 +84,47 @@ class ExpandedUpdateRecord(BaseModel):
         description=("Ordering value within the replica chunk or update batch."),
     )
 
+    @staticmethod
+    def _check_diaobject_validity_start(record_id: RecordId) -> None:
+        """Check that a DiaObject record ID has a valid validity start.
+
+        Parameters
+        ----------
+        record_id
+            The record ID of a DiaObject update record.
+
+        Raises
+        ------
+        ValueError
+            Raised if the record ID has no ``validityStartMjdTai``, has the
+            value ``-1.0``, or has a value that isn't positive.
+
+        Notes
+        -----
+        A DiaObject update names the version it applies to by
+        ``validityStartMjdTai``. A record without a valid value can't name
+        the version, so it is rejected instead of being dropped by the merge
+        or applied to the wrong version. A dax_apdb release before DM-57352
+        leaves the field out of the record ID. A later release reports
+        ``-1.0`` for records from an APDB whose update records weren't
+        migrated to include it.
+        """
+        validity_start = record_id.get("validityStartMjdTai")
+        if validity_start is None:
+            raise ValueError(
+                f"DiaObject update record {record_id} has no validityStartMjdTai; "
+                "the dax_apdb release may be too old to include it"
+            )
+        if validity_start == -1.0:
+            raise ValueError(
+                f"DiaObject update record {record_id} has validityStartMjdTai -1.0; "
+                "the APDB update records may not have been migrated"
+            )
+        if validity_start <= 0:
+            raise ValueError(
+                f"DiaObject update record {record_id} has an invalid validityStartMjdTai {validity_start}"
+            )
+
     @classmethod
     def from_update_record(
         cls, update_record: ApdbUpdateRecord, apdb_replica_chunk: int
@@ -96,16 +142,31 @@ class ExpandedUpdateRecord(BaseModel):
         -------
         `list` [ `ExpandedUpdateRecord` ]
             One expanded record per field being updated.
+
+        Raises
+        ------
+        ValueError
+            Raised if a DiaObject update record has a missing or invalid
+            ``validityStartMjdTai``.
+
+        Notes
+        -----
+        ``ApdbUpdateRecord.record_id()`` returns the fields that identify the
+        updated row as a tuple of ``(name, value)`` pairs, such as
+        ``(("diaObjectId", 200001), ("validityStartMjdTai", 59589.0))``. Each
+        update record class in dax_apdb defines these fields, and names them
+        after the APDB columns. They are converted to a `dict` with the same
+        keys and order, which becomes ``record_id``. The merge SQL reads each
+        key column from ``record_id`` by these names.
         """
         table_name = update_record.apdb_table.value
-        # Only integer ID values are kept. Float values, such as
-        # validityStartMjdTai, are not yet supported by promotion and are
-        # dropped. DM-57337 will add them.
-        record_id_values = tuple(value for _, value in update_record.record_id() if isinstance(value, int))
+        record_id = dict(update_record.record_id())
+        if update_record.apdb_table == ApdbTables.DiaObject:
+            cls._check_diaobject_validity_start(record_id)
         return [
             cls(
                 table_name=table_name,
-                record_id=record_id_values,
+                record_id=record_id,
                 field_name=field_name,
                 field_value=field_value,
                 apdb_replica_chunk=apdb_replica_chunk,
