@@ -1,3 +1,6 @@
+-- Apply DiaForcedSource updates from the latest-only updates table. An update
+-- that matches no row is an error: the INSERT clause only evaluates ERROR(),
+-- which fails the statement before anything is written.
 MERGE `{target_dataset}.{target_table}` T
 USING (
   WITH patch AS (
@@ -25,4 +28,11 @@ ON T.diaObjectId = P.diaObjectId
    AND T.detector = P.detector
 WHEN MATCHED THEN
 UPDATE SET
-  timeWithdrawnMjdTai = IF(P.timeWithdrawnMjdTai_present, P.timeWithdrawnMjdTai_value, T.timeWithdrawnMjdTai);
+  timeWithdrawnMjdTai = IF(P.timeWithdrawnMjdTai_present, P.timeWithdrawnMjdTai_value, T.timeWithdrawnMjdTai)
+WHEN NOT MATCHED BY TARGET THEN
+INSERT (diaObjectId) VALUES (
+  ERROR(FORMAT(
+    'DiaForcedSource update matches no row: diaObjectId=%d, visit=%d, detector=%d',
+    P.diaObjectId, P.visit, P.detector
+  ))
+);
