@@ -69,7 +69,7 @@ class ExpandedUpdateRecordTestCase(unittest.TestCase):
         expanded_record = expanded[0]
         self.assertIsInstance(expanded_record, ExpandedUpdateRecord)
         self.assertEqual(expanded_record.table_name, "DiaSource")
-        self.assertEqual(expanded_record.record_id, (100001,))
+        self.assertEqual(expanded_record.record_id, {"diaSourceId": 100001})
         self.assertEqual(expanded_record.field_name, "diaObjectId")
         self.assertEqual(expanded_record.field_value, 300001)
         self.assertEqual(expanded_record.apdb_replica_chunk, self.replica_chunk_id)
@@ -100,7 +100,7 @@ class ExpandedUpdateRecordTestCase(unittest.TestCase):
         first_record = expanded[0]
         self.assertIsInstance(first_record, ExpandedUpdateRecord)
         self.assertEqual(first_record.table_name, "DiaSource")
-        self.assertEqual(first_record.record_id, (100001,))
+        self.assertEqual(first_record.record_id, {"diaSourceId": 100001})
         self.assertEqual(first_record.field_name, "ssObjectId")
         self.assertEqual(first_record.field_value, 2001)
         self.assertEqual(first_record.apdb_replica_chunk, self.replica_chunk_id)
@@ -110,7 +110,7 @@ class ExpandedUpdateRecordTestCase(unittest.TestCase):
         # Check second expanded record (ssObjectReassocTimeMjdTai)
         second_record = expanded[1]
         self.assertEqual(second_record.table_name, "DiaSource")
-        self.assertEqual(second_record.record_id, (100001,))
+        self.assertEqual(second_record.record_id, {"diaSourceId": 100001})
         self.assertEqual(second_record.field_name, "ssObjectReassocTimeMjdTai")
         self.assertEqual(second_record.field_value, float(self.update_time.tai.mjd))
 
@@ -133,7 +133,7 @@ class ExpandedUpdateRecordTestCase(unittest.TestCase):
 
         expanded_record = expanded[0]
         self.assertEqual(expanded_record.table_name, "DiaSource")
-        self.assertEqual(expanded_record.record_id, (100003,))
+        self.assertEqual(expanded_record.record_id, {"diaSourceId": 100003})
         self.assertEqual(expanded_record.field_name, "timeWithdrawnMjdTai")
         self.assertEqual(expanded_record.field_value, self.update_time.tai.mjd)
 
@@ -156,7 +156,7 @@ class ExpandedUpdateRecordTestCase(unittest.TestCase):
 
         expanded_record = expanded[0]
         self.assertEqual(expanded_record.table_name, "DiaObject")
-        self.assertEqual(expanded_record.record_id, (200002,))
+        self.assertEqual(expanded_record.record_id, {"diaObjectId": 200002, "validityStartMjdTai": 60000.0})
         self.assertEqual(expanded_record.field_name, "nDiaSources")
         self.assertEqual(expanded_record.field_value, 10)
 
@@ -182,16 +182,57 @@ class ExpandedUpdateRecordTestCase(unittest.TestCase):
         first_record = expanded[0]
         self.assertIsInstance(first_record, ExpandedUpdateRecord)
         self.assertEqual(first_record.table_name, "DiaObject")
-        self.assertEqual(first_record.record_id, (200001,))
+        self.assertEqual(
+            first_record.record_id,
+            {"diaObjectId": 200001, "validityStartMjdTai": self.update_time.tai.mjd - 1.0},
+        )
         self.assertEqual(first_record.field_name, "validityEndMjdTai")
         self.assertEqual(first_record.field_value, self.update_time.tai.mjd)
 
         # Check second expanded record (nDiaSources)
         second_record = expanded[1]
         self.assertEqual(second_record.table_name, "DiaObject")
-        self.assertEqual(second_record.record_id, (200001,))
+        self.assertEqual(
+            second_record.record_id,
+            {"diaObjectId": 200001, "validityStartMjdTai": self.update_time.tai.mjd - 1.0},
+        )
         self.assertEqual(second_record.field_name, "nDiaSources")
         self.assertEqual(second_record.field_value, 5)
+
+    def test_invalid_validity_start(self) -> None:
+        """Test that from_update_record raises ValueError when a DiaObject
+        update record's validityStartMjdTai is missing, is -1.0 or isn't
+        positive.
+        """
+
+        def make_record(validity_start: float) -> ApdbUpdateNDiaSourcesRecord:
+            # DiaObject update record with the given validity start.
+            return ApdbUpdateNDiaSourcesRecord(
+                update_time_ns=self.update_time_ns,
+                update_order=5,
+                diaObjectId=200002,
+                validityStartMjdTai=validity_start,
+                nDiaSources=10,
+                ra=45.0,
+                dec=-30.0,
+            )
+
+        # Missing: a record with no validity start, as from a dax_apdb release
+        # before DM-57352. The current dax_apdb requires the field, so the
+        # record is built with a value that is then set to None, ignoring the
+        # typing, which disallows this.
+        record = make_record(59589.0)
+        record.validityStartMjdTai = None
+        with self.assertRaisesRegex(ValueError, "has no validityStartMjdTai"):
+            ExpandedUpdateRecord.from_update_record(record, self.replica_chunk_id)
+
+        # -1.0: a record read from an APDB that wasn't migrated.
+        with self.assertRaisesRegex(ValueError, "may not have been migrated"):
+            ExpandedUpdateRecord.from_update_record(make_record(-1.0), self.replica_chunk_id)
+
+        # Not positive: a record with a validity start of 0.0.
+        with self.assertRaisesRegex(ValueError, "invalid validityStartMjdTai"):
+            ExpandedUpdateRecord.from_update_record(make_record(0.0), self.replica_chunk_id)
 
     def test_withdraw_diaforcedsource(self) -> None:
         """Test from_update_record with ApdbWithdrawDiaForcedSourceRecord."""
@@ -216,7 +257,7 @@ class ExpandedUpdateRecordTestCase(unittest.TestCase):
         self.assertEqual(expanded_record.table_name, "DiaForcedSource")
         # The record ID should be the composite key components
         # (diaObjectId, visit, detector) for BigQuery compatibility.
-        expected_record_id = (200001, 12345, 42)
+        expected_record_id = {"diaObjectId": 200001, "visit": 12345, "detector": 42}
         self.assertEqual(expanded_record.record_id, expected_record_id)
         self.assertEqual(expanded_record.field_name, "timeWithdrawnMjdTai")
         self.assertEqual(expanded_record.field_value, self.update_time.tai.mjd)
@@ -241,30 +282,79 @@ class ExpandedUpdateRecordTestCase(unittest.TestCase):
         # contents from the input records.
         expected = [
             # From ApdbReassignDiaSourceToDiaObjectRecord (update_order=0)
-            ("DiaSource", (100001,), "diaObjectId", 300001, 0, test_update_time_ns),
+            ("DiaSource", {"diaSourceId": 100001}, "diaObjectId", 300001, 0, test_update_time_ns),
             # From ApdbReassignDiaSourceToSSObjectRecord (update_order=1)
-            ("DiaSource", (100002,), "ssObjectId", 2001, 1, test_update_time_ns),
-            ("DiaSource", (100002,), "ssObjectReassocTimeMjdTai", test_mjd_tai, 1, test_update_time_ns),
+            ("DiaSource", {"diaSourceId": 100002}, "ssObjectId", 2001, 1, test_update_time_ns),
+            (
+                "DiaSource",
+                {"diaSourceId": 100002},
+                "ssObjectReassocTimeMjdTai",
+                test_mjd_tai,
+                1,
+                test_update_time_ns,
+            ),
             # From ApdbWithdrawDiaSourceRecord (update_order=2)
-            ("DiaSource", (100003,), "timeWithdrawnMjdTai", test_mjd_tai, 2, test_update_time_ns),
+            (
+                "DiaSource",
+                {"diaSourceId": 100003},
+                "timeWithdrawnMjdTai",
+                test_mjd_tai,
+                2,
+                test_update_time_ns,
+            ),
             # From ApdbWithdrawDiaForcedSourceRecord (update_order=3)
             (
                 "DiaForcedSource",
-                (200001, 12345, 42),
+                {"diaObjectId": 200001, "visit": 12345, "detector": 42},
                 "timeWithdrawnMjdTai",
                 test_mjd_tai,
                 3,
                 test_update_time_ns,
             ),
             # From ApdbCloseDiaObjectValidityRecord (update_order=4)
-            ("DiaObject", (200001,), "validityEndMjdTai", test_mjd_tai, 4, test_update_time_ns),
-            ("DiaObject", (200001,), "nDiaSources", 5, 4, test_update_time_ns),
+            (
+                "DiaObject",
+                {"diaObjectId": 200001, "validityStartMjdTai": 59589.0},
+                "validityEndMjdTai",
+                test_mjd_tai,
+                4,
+                test_update_time_ns,
+            ),
+            (
+                "DiaObject",
+                {"diaObjectId": 200001, "validityStartMjdTai": 59589.0},
+                "nDiaSources",
+                5,
+                4,
+                test_update_time_ns,
+            ),
             # From ApdbUpdateNDiaSourcesRecord (update_order=5)
-            ("DiaObject", (200002,), "nDiaSources", 10, 5, test_update_time_ns),
+            (
+                "DiaObject",
+                {"diaObjectId": 200002, "validityStartMjdTai": 59589.0},
+                "nDiaSources",
+                10,
+                5,
+                test_update_time_ns,
+            ),
             # From duplicate ApdbReassignDiaSourceToDiaObjectRecord
-            ("DiaSource", (100001,), "diaObjectId", 400001, 0, test_update_time_ns + 1000000000),
+            (
+                "DiaSource",
+                {"diaSourceId": 100001},
+                "diaObjectId",
+                400001,
+                0,
+                test_update_time_ns + 1000000000,
+            ),
             # From duplicate ApdbUpdateNDiaSourcesRecord (earlier timestamp)
-            ("DiaObject", (200002,), "nDiaSources", 8, 5, test_update_time_ns - 1000000000),
+            (
+                "DiaObject",
+                {"diaObjectId": 200002, "validityStartMjdTai": 59589.0},
+                "nDiaSources",
+                8,
+                5,
+                test_update_time_ns - 1000000000,
+            ),
         ]
 
         for i, (table_name, record_id, field_name, field_value, update_order, update_time_ns) in enumerate(

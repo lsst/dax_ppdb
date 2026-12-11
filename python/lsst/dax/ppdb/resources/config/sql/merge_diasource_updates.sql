@@ -2,7 +2,7 @@ MERGE `{target_dataset}.{target_table}` T
 USING (
   WITH patch AS (
     SELECT
-      record_id[OFFSET(0)] AS diaSourceId,
+      INT64(record_id.diaSourceId) AS diaSourceId,
 
       ANY_VALUE(
         CASE WHEN field_name = 'diaObjectId'

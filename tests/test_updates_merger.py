@@ -71,20 +71,44 @@ class TestUpdatesMerger(unittest.TestCase):
         expanded_table.create_latest_only()
         return expanded_table.latest_only_fqn
 
-    def _create_target_table(self):
+    def _create_target_table(self, rows: list[dict] | None = None) -> str:
+        """Create the target DiaObject table with the given rows, or with
+        rows for the test update records, and return its FQN.
+        """
+        # DiaObject table with the columns the merge reads and writes.
         schema = [
             bigquery.SchemaField("diaObjectId", "INTEGER", mode="REQUIRED"),
+            bigquery.SchemaField("validityStartMjdTai", "FLOAT", mode="REQUIRED"),
             bigquery.SchemaField("validityEndMjdTai", "FLOAT", mode="NULLABLE"),
             bigquery.SchemaField("nDiaSources", "INTEGER", mode="NULLABLE"),
         ]
         table_fqn = self.config.fqn_for(DatasetType.INTERNAL, "DiaObject")
         table = bigquery.Table(table_fqn, schema=schema)
         self.client.create_table(table)
-        rows = [
-            {"diaObjectId": 200001, "validityEndMjdTai": None, "nDiaSources": 3},
-            {"diaObjectId": 200002, "validityEndMjdTai": None, "nDiaSources": 7},
-            {"diaObjectId": 200003, "validityEndMjdTai": 59000.0, "nDiaSources": 2},
-        ]
+
+        # Rows for the objects in the test update records, whose DiaObject
+        # updates name the version starting at 59589.0.
+        if rows is None:
+            rows = [
+                {
+                    "diaObjectId": 200001,
+                    "validityStartMjdTai": 59589.0,
+                    "validityEndMjdTai": None,
+                    "nDiaSources": 3,
+                },
+                {
+                    "diaObjectId": 200002,
+                    "validityStartMjdTai": 59589.0,
+                    "validityEndMjdTai": None,
+                    "nDiaSources": 7,
+                },
+                {
+                    "diaObjectId": 200003,
+                    "validityStartMjdTai": 58900.0,
+                    "validityEndMjdTai": 59000.0,
+                    "nDiaSources": 2,
+                },
+            ]
         buf = json_rows_to_buf(rows)
         job = self.client.load_table_from_file(
             buf,
@@ -92,6 +116,7 @@ class TestUpdatesMerger(unittest.TestCase):
             job_config=bigquery.LoadJobConfig(source_format=bigquery.SourceFormat.NEWLINE_DELIMITED_JSON),
         )
         job.result()
+        return table_fqn
 
     def test_merge_diaobject(self):
         self._create_target_table()
@@ -112,6 +137,71 @@ class TestUpdatesMerger(unittest.TestCase):
         self.assertEqual(after[200002].nDiaSources, 10)
         self.assertEqual(after[200003].validityEndMjdTai, before[200003].validityEndMjdTai)
         self.assertEqual(after[200003].nDiaSources, before[200003].nDiaSources)
+
+    def test_merge_diaobject_multiple_versions(self):
+        """Test that updates for two earlier versions of one DiaObject in one
+        batch are each applied to their own version, and the latest version
+        is unchanged, when the object ID and validity starts use the full
+        precision of their types.
+        """
+        # Three versions of one DiaObject.
+        dia_object_id = 170046111606636683
+        rows = [
+            {
+                "diaObjectId": dia_object_id,
+                "validityStartMjdTai": 61100.10133101852,
+                "validityEndMjdTai": 61101.21712962963,
+                "nDiaSources": 1,
+            },
+            {
+                "diaObjectId": dia_object_id,
+                "validityStartMjdTai": 61101.21712962963,
+                "validityEndMjdTai": 61102.3378125,
+                "nDiaSources": 1,
+            },
+            {
+                "diaObjectId": dia_object_id,
+                "validityStartMjdTai": 61102.3378125,
+                "validityEndMjdTai": None,
+                "nDiaSources": 1,
+            },
+        ]
+        table_fqn = self._create_target_table(rows)
+
+        # Updates of nDiaSources for the first two versions.
+        expanded_table = ExpandedUpdatesTable(self.client, self.config)
+        expanded_table.create()
+        expanded_table.insert(
+            [
+                ExpandedUpdateRecord(
+                    table_name="DiaObject",
+                    record_id={"diaObjectId": dia_object_id, "validityStartMjdTai": validity_start},
+                    field_name="nDiaSources",
+                    field_value=n_dia_sources,
+                    apdb_replica_chunk=1764633600,
+                    update_time_ns=1764633600000000000,
+                    update_order=order,
+                )
+                for order, (validity_start, n_dia_sources) in enumerate(
+                    ((61100.10133101852, 2), (61101.21712962963, 3))
+                )
+            ]
+        )
+        expanded_table.create_latest_only()
+
+        # Merge of the updates.
+        merger = DiaObjectUpdatesMerger()
+        merger.merge(
+            client=self.client,
+            updates_table_fqn=expanded_table.latest_only_fqn,
+            target_dataset_fqn=self.config.fqn_for(DatasetType.INTERNAL),
+        )
+        query = f"SELECT validityStartMjdTai, nDiaSources FROM `{table_fqn}`"
+        after = {r.validityStartMjdTai: r.nDiaSources for r in self.client.query(query).result()}
+
+        # Each updated version has its own count, and the latest version is
+        # unchanged.
+        self.assertEqual(after, {61100.10133101852: 2, 61101.21712962963: 3, 61102.3378125: 1})
 
     def test_merge_diasource(self):
         schema = [

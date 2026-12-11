@@ -2,9 +2,9 @@ MERGE `{target_dataset}.{target_table}` T
 USING (
   WITH patch AS (
     SELECT
-      record_id[OFFSET(0)] AS diaObjectId,
-      record_id[OFFSET(1)] AS visit,
-      record_id[OFFSET(2)] AS detector,
+      INT64(record_id.diaObjectId) AS diaObjectId,
+      INT64(record_id.visit) AS visit,
+      INT64(record_id.detector) AS detector,
 
       ANY_VALUE(
         CASE WHEN field_name = 'timeWithdrawnMjdTai'

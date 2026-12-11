@@ -96,6 +96,7 @@ class UpdatesManagerTestCase(PostgresMixin, unittest.TestCase):
         # Create DiaObject table.
         schema = [
             bigquery.SchemaField("diaObjectId", "INTEGER", mode="REQUIRED"),
+            bigquery.SchemaField("validityStartMjdTai", "FLOAT", mode="REQUIRED"),
             bigquery.SchemaField("validityEndMjdTai", "FLOAT", mode="NULLABLE"),
             bigquery.SchemaField("nDiaSources", "INTEGER", mode="NULLABLE"),
         ]
@@ -103,9 +104,24 @@ class UpdatesManagerTestCase(PostgresMixin, unittest.TestCase):
         table = bigquery.Table(table_fqn, schema=schema)
         client.create_table(table)
         rows = [
-            {"diaObjectId": 200001, "validityEndMjdTai": None, "nDiaSources": 3},
-            {"diaObjectId": 200002, "validityEndMjdTai": None, "nDiaSources": 7},
-            {"diaObjectId": 200003, "validityEndMjdTai": 59000.0, "nDiaSources": 2},
+            {
+                "diaObjectId": 200001,
+                "validityStartMjdTai": 59589.0,
+                "validityEndMjdTai": None,
+                "nDiaSources": 3,
+            },
+            {
+                "diaObjectId": 200002,
+                "validityStartMjdTai": 59589.0,
+                "validityEndMjdTai": None,
+                "nDiaSources": 7,
+            },
+            {
+                "diaObjectId": 200003,
+                "validityStartMjdTai": 58900.0,
+                "validityEndMjdTai": 59000.0,
+                "nDiaSources": 2,
+            },
         ]
         buf = json_rows_to_buf(rows)
         job = client.load_table_from_file(

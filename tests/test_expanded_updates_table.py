@@ -23,6 +23,7 @@ import unittest
 
 from google.cloud import bigquery
 
+from lsst.dax.apdb import ApdbUpdateNDiaSourcesRecord
 from lsst.dax.ppdb.bigquery import DatasetType
 from lsst.dax.ppdb.bigquery.updates import ExpandedUpdateRecord, ExpandedUpdatesTable
 from lsst.dax.ppdb.tests import (
@@ -85,7 +86,7 @@ class TestExpandedUpdatesTable(unittest.TestCase):
         # Verify schema is correct.
         expected_fields = {
             "table_name": ("STRING", "REQUIRED"),
-            "record_id": ("INTEGER", "REPEATED"),
+            "record_id": ("JSON", "REQUIRED"),
             "record_key": ("STRING", "REQUIRED"),
             "field_name": ("STRING", "REQUIRED"),
             "value_json": ("JSON", "REQUIRED"),
@@ -151,13 +152,49 @@ class TestExpandedUpdatesTable(unittest.TestCase):
         # Verify the single DiaForcedSource record.
         forced = [r for r in results if r.table_name == "DiaForcedSource"]
         self.assertEqual(len(forced), 1)
-        self.assertEqual(list(forced[0].record_id), [200001, 12345, 42])
+        self.assertEqual(forced[0].record_id, {"diaObjectId": 200001, "visit": 12345, "detector": 42})
         self.assertEqual(forced[0].field_name, "timeWithdrawnMjdTai")
 
         # Verify the DiaSource records.
         reassign = [r for r in results if r.table_name == "DiaSource" and r.field_name == "diaObjectId"]
         self.assertEqual(len(reassign), 2)
-        self.assertTrue(all(list(r.record_id) == [100001] for r in reassign))
+        self.assertTrue(all(r.record_id == {"diaSourceId": 100001} for r in reassign))
+
+    def test_record_id_values_preserved(self) -> None:
+        """Test that the record ID values of an APDB update record, including
+        a full-precision validityStartMjdTai, read back exactly in SQL.
+        """
+        # Expanded updates table to load.
+        self.expanded_updates_table.create()
+
+        # APDB update of a DiaObject version with a real-sized ID and a
+        # full-precision validity start.
+        record = ApdbUpdateNDiaSourcesRecord(
+            update_time_ns=1764633600000000000,
+            update_order=0,
+            diaObjectId=170046111606636683,
+            validityStartMjdTai=61100.10133101852,
+            nDiaSources=2,
+            ra=45.0,
+            dec=-30.0,
+        )
+
+        # Insert the expanded update rows for the record into the table.
+        self.expanded_updates_table.insert(ExpandedUpdateRecord.from_update_record(record, 1764633600))
+
+        # Key columns read back as the merge SQL reads them.
+        query = f"""
+        SELECT
+          INT64(record_id.diaObjectId) AS diaObjectId,
+          FLOAT64(record_id.validityStartMjdTai) AS validityStartMjdTai
+        FROM `{self.table_fqn}`
+        """
+        rows = list(self.client.query(query).result())
+
+        # The values are exactly those of the APDB record.
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0].diaObjectId, 170046111606636683)
+        self.assertEqual(rows[0].validityStartMjdTai, 61100.10133101852)
 
     def test_insert_empty_records(self) -> None:
         """Test insertion of empty record list."""
@@ -202,7 +239,7 @@ class TestExpandedUpdatesTable(unittest.TestCase):
         self.assertLess(latest_only_count, original_count)
 
         # Verify specific record has the later update value.
-        record_key = ExpandedUpdatesTable._make_record_key([100001])
+        record_key = ExpandedUpdatesTable._make_record_key({"diaSourceId": 100001})
         query = f"""
         SELECT value_json
         FROM `{self.expanded_updates_table.latest_only_fqn}`
