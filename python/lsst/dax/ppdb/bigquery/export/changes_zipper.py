@@ -113,7 +113,9 @@ class ChangesZipper:
         -----
         The files are streamed into the ZIP file without compression, since
         Parquet is already compressed. Each is stored under the last part of
-        its name. The ZIP object is only created if the whole file is written.
+        its name. The ZIP object is only created if the whole file is written,
+        because the ZIP file is left unclosed on an error, and the blob writer
+        then ends the upload without creating the object.
         """
         parts = []
         for prefix in prefixes:
@@ -124,8 +126,7 @@ class ChangesZipper:
 
         zip_blob = self._temp_bucket.blob(zip_name)
         with zip_blob.open("wb", content_type="application/zip", ignore_flush=True) as stream:
-            # The ZIP file is closed only on success. On an error, the blob
-            # writer ends the upload without creating the object.
+            # Closed only on success.
             zip_file = zipfile.ZipFile(stream, "w", compression=zipfile.ZIP_STORED)
             for part in parts:
                 member_name = part.name.rsplit("/", 1)[-1]
@@ -155,8 +156,7 @@ class ChangesZipper:
         """
         source = self._temp_bucket.blob(zip_name)
         destination = self._public_bucket.blob(self.published_name(changes_date))
-        # A large object takes several rewrite calls. The generation match
-        # means an existing file is never overwritten.
+        # Never overwrite. A large object takes several calls.
         token, _, _ = destination.rewrite(source, if_generation_match=0)
         while token is not None:
             token, _, _ = destination.rewrite(source, token=token, if_generation_match=0)
