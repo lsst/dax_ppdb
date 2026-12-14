@@ -53,9 +53,7 @@ class ChangesZipper:
         Cloud Storage client, or None to create one.
     """
 
-    def __init__(
-        self, temp_bucket_name: str, public_bucket_name: str, client: storage.Client | None = None
-    ):
+    def __init__(self, temp_bucket_name: str, public_bucket_name: str, client: storage.Client | None = None):
         client = client if client is not None else storage.Client()
         self._temp_bucket = client.bucket(temp_bucket_name)
         self._public_bucket = client.bucket(public_bucket_name)
