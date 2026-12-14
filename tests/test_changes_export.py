@@ -27,35 +27,48 @@ from unittest.mock import MagicMock
 
 from lsst.dax.ppdb.bigquery.export import ChangesExistError, ChangesExporter, ChangesZipper
 
+_FOLDER = "2026-12-14"
+_OBJECTS = f"{_FOLDER}/DiaObject-20261214T093000Z-"
+_SOURCES = f"{_FOLDER}/DiaSource-20261214T093000Z-"
+_PUBLISHED = "changes/ppdb-changes-2026-12-14.zip"
+
+
+class _FakeWriter(io.BytesIO):
+    """Stand-in for a blob writer, which saves the object only on success."""
+
+    def __init__(self, objects: dict[str, bytes], name: str):
+        super().__init__()
+        self._objects = objects
+        self._name = name
+
+    def __exit__(self, exc_type, exc_value, traceback) -> None:
+        if exc_type is None:
+            self._objects[self._name] = self.getvalue()
+        super().__exit__(exc_type, exc_value, traceback)
+
 
 class _FakeBlob:
     """In-memory stand-in for a Cloud Storage blob."""
 
-    def __init__(self, bucket, name):
+    def __init__(self, bucket: "_FakeBucket", name: str):
         self.bucket = bucket
         self.name = name
 
-    def exists(self):
+    def exists(self) -> bool:
         return self.name in self.bucket.objects
 
-    def open(self, mode, **kwargs):
+    def open(self, mode: str, **kwargs: object) -> io.BytesIO:
         if mode == "rb":
             return io.BytesIO(self.bucket.objects[self.name])
-        blob = self
+        return _FakeWriter(self.bucket.objects, self.name)
 
-        class _Writer(io.BytesIO):
-            def __exit__(self, exc_type, exc_value, traceback):
-                if exc_type is None:
-                    blob.bucket.objects[blob.name] = self.getvalue()
-                return super().__exit__(exc_type, exc_value, traceback)
-
-        return _Writer()
-
-    def rewrite(self, source, token=None, if_generation_match=None):
+    def rewrite(
+        self, source: "_FakeBlob", token: str | None = None, if_generation_match: int | None = None
+    ) -> tuple[str | None, int, int]:
         data = source.bucket.objects[source.name]
         # Take two calls, as a large object does.
         if token is None:
-            return "token", 0, len(data)
+            return "rewrite-token", 0, len(data)
         self.bucket.objects[self.name] = data
         return None, len(data), len(data)
 
@@ -63,14 +76,14 @@ class _FakeBlob:
 class _FakeBucket:
     """In-memory stand-in for a Cloud Storage bucket."""
 
-    def __init__(self, name):
+    def __init__(self, name: str):
         self.name = name
-        self.objects = {}
+        self.objects: dict[str, bytes] = {}
 
-    def blob(self, name):
+    def blob(self, name: str) -> _FakeBlob:
         return _FakeBlob(self, name)
 
-    def list_blobs(self, prefix):
+    def list_blobs(self, prefix: str) -> list[_FakeBlob]:
         return [_FakeBlob(self, name) for name in self.objects if name.startswith(prefix)]
 
 
@@ -78,17 +91,25 @@ class ChangesExporterTestCase(unittest.TestCase):
     """Tests for ChangesExporter."""
 
     def test_export(self) -> None:
-        """The export query names the table, the files and the start time."""
+        """Test that the query names the table, files and start time when a
+        table is exported.
+        """
+        # Fake BigQuery client and the start of the changes.
         client = MagicMock()
         start_time = datetime(2026, 12, 14, 9, 30, tzinfo=UTC)
-        ChangesExporter(client, "temp", "US").export(
-            "project.dataset.DiaSource", start_time, "2026-12-14/DiaSource-20261214T093000Z-"
+
+        # Export one table's changes.
+        ChangesExporter(client, "ppdb-changes-temp", "US").export(
+            "ppdb-dev-5c07.ppdb_promotion.DiaSource", start_time, _SOURCES
         )
 
+        # The SQL names the files and the table's changes.
         sql = client.query.call_args.args[0]
-        self.assertIn("gs://temp/2026-12-14/DiaSource-20261214T093000Z-*.parquet", sql)
-        self.assertIn("CHANGES(TABLE `project.dataset.DiaSource`, @start_time, NULL)", sql)
+        self.assertIn(f"gs://ppdb-changes-temp/{_SOURCES}*.parquet", sql)
+        self.assertIn("CHANGES(TABLE `ppdb-dev-5c07.ppdb_promotion.DiaSource`, @start_time, NULL)", sql)
         self.assertIn("SELECT * EXCEPT (geo_point)", sql)
+
+        # The start time is a query parameter, and the job is waited for.
         parameter = client.query.call_args.kwargs["job_config"].query_parameters[0]
         self.assertEqual(parameter.value, start_time)
         client.query.return_value.result.assert_called_once_with()
@@ -98,54 +119,72 @@ class ChangesZipperTestCase(unittest.TestCase):
     """Tests for ChangesZipper."""
 
     def setUp(self) -> None:
-        self.temp = _FakeBucket("temp")
-        self.public = _FakeBucket("public")
+        # Fake temporary and public buckets.
+        self.temp = _FakeBucket("ppdb-changes-temp")
+        self.public = _FakeBucket("ppdb-public-exports")
+        buckets = {bucket.name: bucket for bucket in (self.temp, self.public)}
         client = MagicMock()
-        client.bucket.side_effect = {"temp": self.temp, "public": self.public}.__getitem__
-        self.zipper = ChangesZipper("temp", "public", client)
+        client.bucket.side_effect = buckets.get
+
+        # Zipper for one date's changes.
+        self.zipper = ChangesZipper(self.temp.name, self.public.name, client)
         self.date = date(2026, 12, 14)
 
     def test_published_name(self) -> None:
-        """The published name varies only by the date."""
-        self.assertEqual(self.zipper.published_name(self.date), "changes/ppdb-changes-2026-12-14.zip")
+        """Test that the published name varies only by the date."""
+        # The name has no time.
+        self.assertEqual(self.zipper.published_name(self.date), _PUBLISHED)
 
     def test_check_not_published(self) -> None:
-        """An existing file for the date is an error."""
+        """Test that the check fails when the date's file exists."""
+        # Nothing is published yet.
         self.zipper.check_not_published(self.date)
-        self.public.objects["changes/ppdb-changes-2026-12-14.zip"] = b""
+
+        # The published file is an error.
+        self.public.objects[_PUBLISHED] = b""
         with self.assertRaises(ChangesExistError):
             self.zipper.check_not_published(self.date)
 
     def test_build_and_publish(self) -> None:
-        """The ZIP holds every part of each table, and is then copied."""
+        """Test that the published ZIP holds every part of each table when it
+        is built and copied.
+        """
+        # Parts of this run, out of order, and one of an earlier run.
         self.temp.objects = {
-            "2026-12-14/DiaObject-T-000000000000.parquet": b"object",
-            "2026-12-14/DiaSource-T-000000000001.parquet": b"source 1",
-            "2026-12-14/DiaSource-T-000000000000.parquet": b"source 0",
-            "2026-12-14/DiaSource-earlier-000000000000.parquet": b"earlier run",
+            f"{_OBJECTS}000000000000.parquet": b"objects",
+            f"{_SOURCES}000000000001.parquet": b"sources 1",
+            f"{_SOURCES}000000000000.parquet": b"sources 0",
+            f"{_FOLDER}/DiaSource-20261214T080000Z-000000000000.parquet": b"earlier run",
         }
-        self.zipper.build(["2026-12-14/DiaObject-T-", "2026-12-14/DiaSource-T-"], "changes.zip")
+
+        # Building publishes nothing.
+        self.zipper.build([_OBJECTS, _SOURCES], "changes.zip")
         self.assertEqual(self.public.objects, {})
 
+        # Publishing copies the ZIP to the date's name.
         uri = self.zipper.publish("changes.zip", self.date)
-        self.assertEqual(uri, "gs://public/changes/ppdb-changes-2026-12-14.zip")
-        data = io.BytesIO(self.public.objects["changes/ppdb-changes-2026-12-14.zip"])
-        with zipfile.ZipFile(data) as zip_file:
+        self.assertEqual(uri, f"gs://ppdb-public-exports/{_PUBLISHED}")
+
+        # The ZIP has this run's parts in order, under their file names.
+        with zipfile.ZipFile(io.BytesIO(self.public.objects[_PUBLISHED])) as zip_file:
             self.assertEqual(
                 zip_file.namelist(),
                 [
-                    "DiaObject-T-000000000000.parquet",
-                    "DiaSource-T-000000000000.parquet",
-                    "DiaSource-T-000000000001.parquet",
+                    "DiaObject-20261214T093000Z-000000000000.parquet",
+                    "DiaSource-20261214T093000Z-000000000000.parquet",
+                    "DiaSource-20261214T093000Z-000000000001.parquet",
                 ],
             )
-            self.assertEqual(zip_file.read("DiaSource-T-000000000001.parquet"), b"source 1")
+            self.assertEqual(zip_file.read("DiaSource-20261214T093000Z-000000000001.parquet"), b"sources 1")
 
     def test_build_missing_table(self) -> None:
-        """A table with no files is an error, and no ZIP is created."""
-        self.temp.objects = {"2026-12-14/DiaObject-T-000000000000.parquet": b"object"}
-        with self.assertRaises(RuntimeError):
-            self.zipper.build(["2026-12-14/DiaObject-T-", "2026-12-14/DiaSource-T-"], "changes.zip")
+        """Test that no ZIP is created when a table has no files."""
+        # Only one table's part.
+        self.temp.objects = {f"{_OBJECTS}000000000000.parquet": b"objects"}
+
+        # The other table's absence is an error.
+        with self.assertRaisesRegex(RuntimeError, "No Parquet files found"):
+            self.zipper.build([_OBJECTS, _SOURCES], "changes.zip")
         self.assertNotIn("changes.zip", self.temp.objects)
 
 
