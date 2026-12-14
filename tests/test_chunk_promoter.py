@@ -688,11 +688,15 @@ class ChangesExportPromotionTestCase(unittest.TestCase):
                 names.append("enable")
             elif "INSERT INTO" in args[0]:
                 names.append("insert")
+            elif "CLUSTER BY geo_point" in args[0]:
+                names.append("public")
+            elif "DELETE FROM" in args[0]:
+                names.append("delete")
         return names
 
     def test_order(self) -> None:
         """Test that the ZIP is built before the internal tables are replaced
-        and published after, when the export is on.
+        and published after the public DiaObject table is rebuilt.
         """
         # Promote with the export on.
         self._promote()
@@ -705,7 +709,8 @@ class ChangesExportPromotionTestCase(unittest.TestCase):
             + ["export"] * 3
             + ["build"]
             + ["copy_table"] * 3
-            + ["publish"],
+            + ["public", "publish"]
+            + ["delete"] * 4,
         )
 
     def test_export_off(self) -> None:
@@ -715,7 +720,7 @@ class ChangesExportPromotionTestCase(unittest.TestCase):
             self._promote(export=False)
 
         # No export step runs.
-        self.assertEqual(self._names(), ["insert"] * 3 + ["copy_table"] * 3)
+        self.assertEqual(self._names(), ["insert"] * 3 + ["copy_table"] * 3 + ["public"] + ["delete"] * 4)
 
     def test_file_exists(self) -> None:
         """Test that nothing changes when the date's file exists."""
@@ -744,6 +749,16 @@ class ChangesExportPromotionTestCase(unittest.TestCase):
                 self.assertNotIn("copy_table", self._names())
                 self.assertNotIn("publish", self._names())
                 method.side_effect = None
+
+    def test_later_failure(self) -> None:
+        """Test that the file stays published when a later step fails."""
+        # Marking the chunks promoted fails.
+        self.ppdb.update_chunks.side_effect = RuntimeError("could not connect to server")
+        with self.assertRaises(ChunkPromotionError):
+            self._promote()
+
+        # The file was already published.
+        self.assertIn("publish", self._names())
 
     def test_publish_failure(self) -> None:
         """Test that the promotion succeeds when publishing the file fails."""
