@@ -164,6 +164,11 @@ class ChunkPromoter:
         published to the result topic. Nothing is published if a step fails
         or ``chunks`` is empty.
 
+        If the changes export is on, the changes are written to a ZIP file
+        before the internal tables are replaced, and the file is published
+        after every step succeeds. A failure to publish the file is logged,
+        not raised, because the promotion is already saved.
+
         Parameters
         ----------
         chunks
@@ -219,6 +224,10 @@ class ChunkPromoter:
             # Apply record updates to the temp tables.
             self._updates_manager.apply_updates(self.promotable_chunks)
 
+            # Export the changes while they can still be read, so that a
+            # failure leaves the internal tables as they were.
+            zip_name = self._export_changes(start_time)
+
             # Promote the temp tables to prod using atomic table swaps.
             self._copy_promotion_to_internal()
 
@@ -238,6 +247,8 @@ class ChunkPromoter:
         except Exception as e:
             raise ChunkPromotionError("Chunk promotion failed") from e
         else:
+            if zip_name is not None:
+                self._publish_changes(zip_name, start_time)
             self._publish_success(datetime.now(UTC))
         finally:
             # Always execute the cleanup, even if there were errors.
@@ -250,6 +261,73 @@ class ChunkPromoter:
                     "chunk_promotion_cleanup_failed",
                     error=e,
                 )
+
+    def _export_changes(self, start_time: datetime) -> str | None:
+        """Export the changes made to the promotion tables, and build the ZIP
+        file of them in the temporary bucket.
+
+        Parameters
+        ----------
+        start_time
+            Time the promotion started, in UTC.
+
+        Returns
+        -------
+        `str` or `None`
+            Name of the ZIP file in the temporary bucket, or None if the
+            export is off.
+        """
+        if self._changes_exporter is None or self._changes_zipper is None:
+            return None
+
+        folder = start_time.date().isoformat()
+        timestamp = start_time.strftime("%Y%m%dT%H%M%SZ")
+        prefixes = []
+        for table_name in self.table_names:
+            prefix = f"{folder}/{table_name}-{timestamp}-"
+            job = self._changes_exporter.export(
+                self.table_refs.promotion(table_name), self._change_start_times[table_name], prefix
+            )
+            self._log_bigquery_job(job, "export_changes")
+            prefixes.append(prefix)
+
+        # The timestamp keeps a later run on the same date from overwriting
+        # the file, which may still have to be published by hand.
+        zip_name = f"{folder}/ppdb-changes-{folder}-{timestamp}.zip"
+        self._changes_zipper.build(prefixes, zip_name)
+        self._logger.log_event(logging.INFO, "Built the changes file", "changes_file_built", name=zip_name)
+        return zip_name
+
+    def _publish_changes(self, zip_name: str, start_time: datetime) -> None:
+        """Publish the ZIP file of the changes.
+
+        Parameters
+        ----------
+        zip_name
+            Name of the ZIP file in the temporary bucket.
+        start_time
+            Time the promotion started, in UTC.
+
+        Notes
+        -----
+        Any failure is logged, not raised, because the promotion is already
+        saved. The file can then be copied by hand from the temporary bucket.
+        """
+        assert self._changes_zipper is not None
+        try:
+            uri = self._changes_zipper.publish(zip_name, start_time.date())
+        except Exception as e:
+            self._logger.log_event(
+                logging.ERROR,
+                "Failed to publish the changes file",
+                "changes_file_not_published",
+                error=e,
+                name=zip_name,
+            )
+        else:
+            self._logger.log_event(
+                logging.INFO, "Published the changes file", "changes_file_published", uri=uri
+            )
 
     def _publish_success(self, promotion_time: datetime) -> None:
         """Publish the message for a successful promotion.
