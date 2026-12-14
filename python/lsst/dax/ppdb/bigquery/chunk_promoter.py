@@ -39,7 +39,7 @@ from google.cloud import bigquery
 from lsst.dax.apdb import ApdbTables
 
 from ..gcp import CloudEventLogger, Publisher
-from .export import ChangesExporter, ChangesZipper
+from .export import ChangesExporter
 from .ppdb_bigquery import PpdbBigQuery, UpdatableField
 from .ppdb_bigquery_config import PpdbBigQueryConfig
 from .ppdb_replica_chunk_extended import ChunkStatus, PpdbReplicaChunkExtended
@@ -125,10 +125,10 @@ class ChunkPromoter:
         if (changes_temp_bucket is None) != (changes_public_bucket is None):
             raise ChunkPromotionError("Both or neither of the changes buckets must be given")
         self._changes_exporter: ChangesExporter | None = None
-        self._changes_zipper: ChangesZipper | None = None
         if changes_temp_bucket is not None and changes_public_bucket is not None:
-            self._changes_exporter = ChangesExporter(self._bq_client, changes_temp_bucket, self._location)
-            self._changes_zipper = ChangesZipper(changes_temp_bucket, changes_public_bucket)
+            self._changes_exporter = ChangesExporter(
+                self._bq_client, changes_temp_bucket, changes_public_bucket, self._location
+            )
         # Time from which to export each table's changes.
         self._change_start_times: dict[str, datetime] = {}
 
@@ -211,8 +211,8 @@ class ChunkPromoter:
         # Execute the promotion steps in order.
         try:
             # Fail before any change if the date's file exists.
-            if self._changes_zipper is not None:
-                self._changes_zipper.check_not_published(start_time.date())
+            if self._changes_exporter is not None:
+                self._changes_exporter.check_not_published(start_time.date())
 
             # Copy prod tables to temp tables and insert staged data.
             self._copy_staging_to_promotion()
@@ -275,7 +275,7 @@ class ChunkPromoter:
             Name of the ZIP file in the temporary bucket, or None if the
             export is off.
         """
-        if self._changes_exporter is None or self._changes_zipper is None:
+        if self._changes_exporter is None:
             return None
 
         folder = start_time.date().isoformat()
@@ -291,7 +291,7 @@ class ChunkPromoter:
 
         # Named with the timestamp, so a later run doesn't overwrite it.
         zip_name = f"{folder}/ppdb-changes-{folder}-{timestamp}.zip"
-        self._changes_zipper.build(prefixes, zip_name)
+        self._changes_exporter.build_zip(prefixes, zip_name)
         self._logger.log_event(logging.INFO, "Built the changes file", "changes_file_built", name=zip_name)
         return zip_name
 
@@ -310,9 +310,9 @@ class ChunkPromoter:
         Any failure is logged, not raised, because the promotion is already
         saved. The file can then be copied by hand from the temporary bucket.
         """
-        assert self._changes_zipper is not None
+        assert self._changes_exporter is not None
         try:
-            uri = self._changes_zipper.publish(zip_name, start_time.date())
+            uri = self._changes_exporter.publish(zip_name, start_time.date())
         except Exception as e:
             self._logger.log_event(
                 logging.ERROR,

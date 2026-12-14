@@ -25,7 +25,7 @@ import zipfile
 from datetime import UTC, date, datetime
 from unittest.mock import MagicMock
 
-from lsst.dax.ppdb.bigquery.export import ChangesExistError, ChangesExporter, ChangesZipper
+from lsst.dax.ppdb.bigquery.export import ChangesExistError, ChangesExporter
 
 _FOLDER = "2026-12-14"
 _OBJECTS = f"{_FOLDER}/DiaObject-20261214T093000Z-"
@@ -94,12 +94,15 @@ class ChangesExporterTestCase(unittest.TestCase):
         """Test that the query names the table, files and start time when a
         table is exported.
         """
-        # Fake BigQuery client and the start of the changes.
+        # Fake BigQuery and Cloud Storage clients, and the start of the
+        # changes.
         client = MagicMock()
+        storage_client = MagicMock()
+        storage_client.bucket.side_effect = _FakeBucket
         start_time = datetime(2026, 12, 14, 9, 30, tzinfo=UTC)
 
         # Export one table's changes.
-        ChangesExporter(client, "ppdb-changes-temp", "US").export(
+        ChangesExporter(client, "ppdb-changes-temp", "ppdb-public-exports", "US", storage_client).export(
             "ppdb-dev-5c07.ppdb_promotion.DiaSource", start_time, _SOURCES
         )
 
@@ -115,35 +118,37 @@ class ChangesExporterTestCase(unittest.TestCase):
         client.query.return_value.result.assert_called_once_with()
 
 
-class ChangesZipperTestCase(unittest.TestCase):
-    """Tests for ChangesZipper."""
+class ChangesZipTestCase(unittest.TestCase):
+    """Tests for the ZIP file of ChangesExporter."""
 
     def setUp(self) -> None:
         # Fake temporary and public buckets.
         self.temp = _FakeBucket("ppdb-changes-temp")
         self.public = _FakeBucket("ppdb-public-exports")
         buckets = {bucket.name: bucket for bucket in (self.temp, self.public)}
-        client = MagicMock()
-        client.bucket.side_effect = buckets.get
+        storage_client = MagicMock()
+        storage_client.bucket.side_effect = buckets.get
 
-        # Zipper for one date's changes.
-        self.zipper = ChangesZipper(self.temp.name, self.public.name, client)
+        # Exporter for one date's changes, which runs no queries here.
+        self.exporter = ChangesExporter(
+            MagicMock(), self.temp.name, self.public.name, storage_client=storage_client
+        )
         self.date = date(2026, 12, 14)
 
     def test_published_name(self) -> None:
         """Test that the published name varies only by the date."""
         # The name has no time.
-        self.assertEqual(self.zipper.published_name(self.date), _PUBLISHED)
+        self.assertEqual(self.exporter.published_name(self.date), _PUBLISHED)
 
     def test_check_not_published(self) -> None:
         """Test that the check fails when the date's file exists."""
         # Nothing is published yet.
-        self.zipper.check_not_published(self.date)
+        self.exporter.check_not_published(self.date)
 
         # The published file is an error.
         self.public.objects[_PUBLISHED] = b""
         with self.assertRaises(ChangesExistError):
-            self.zipper.check_not_published(self.date)
+            self.exporter.check_not_published(self.date)
 
     def test_build_and_publish(self) -> None:
         """Test that the published ZIP holds every part of each table when it
@@ -158,11 +163,11 @@ class ChangesZipperTestCase(unittest.TestCase):
         }
 
         # Building publishes nothing.
-        self.zipper.build([_OBJECTS, _SOURCES], "changes.zip")
+        self.exporter.build_zip([_OBJECTS, _SOURCES], "changes.zip")
         self.assertEqual(self.public.objects, {})
 
         # Publishing copies the ZIP to the date's name.
-        uri = self.zipper.publish("changes.zip", self.date)
+        uri = self.exporter.publish("changes.zip", self.date)
         self.assertEqual(uri, f"gs://ppdb-public-exports/{_PUBLISHED}")
 
         # The ZIP has this run's parts in order, under their file names.
@@ -184,7 +189,7 @@ class ChangesZipperTestCase(unittest.TestCase):
 
         # The other table's absence is an error.
         with self.assertRaisesRegex(RuntimeError, "No Parquet files found"):
-            self.zipper.build([_OBJECTS, _SOURCES], "changes.zip")
+            self.exporter.build_zip([_OBJECTS, _SOURCES], "changes.zip")
         self.assertNotIn("changes.zip", self.temp.objects)
 
 

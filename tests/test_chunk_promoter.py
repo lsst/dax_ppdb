@@ -628,7 +628,7 @@ class ChangesExportPromotionTestCase(unittest.TestCase):
 
         # Fake GCP clients and collaborators.
         mocks = {}
-        for name in ("bigquery", "UpdatesManager", "Publisher", "ChangesExporter", "ChangesZipper"):
+        for name in ("bigquery", "UpdatesManager", "Publisher", "ChangesExporter"):
             patcher = patch(f"{self.MODULE}.{name}")
             mocks[name] = patcher.start()
             self.addCleanup(patcher.stop)
@@ -640,11 +640,10 @@ class ChangesExportPromotionTestCase(unittest.TestCase):
 
         # Export steps are recorded too.
         self.exporter = mocks["ChangesExporter"].return_value
-        self.zipper = mocks["ChangesZipper"].return_value
-        self.calls.attach_mock(self.zipper.check_not_published, "check")
+        self.calls.attach_mock(self.exporter.check_not_published, "check")
         self.calls.attach_mock(self.exporter.export, "export")
-        self.calls.attach_mock(self.zipper.build, "build")
-        self.calls.attach_mock(self.zipper.publish, "publish")
+        self.calls.attach_mock(self.exporter.build_zip, "build")
+        self.calls.attach_mock(self.exporter.publish, "publish")
 
         # PPDB with one chunk to promote.
         self.ppdb = MagicMock()
@@ -721,7 +720,7 @@ class ChangesExportPromotionTestCase(unittest.TestCase):
     def test_file_exists(self) -> None:
         """Test that nothing changes when the date's file exists."""
         # The check finds a published file.
-        self.zipper.check_not_published.side_effect = RuntimeError("The changes file already exists")
+        self.exporter.check_not_published.side_effect = RuntimeError("The changes file already exists")
         with self.assertRaises(ChunkPromotionError):
             self._promote()
 
@@ -733,7 +732,7 @@ class ChangesExportPromotionTestCase(unittest.TestCase):
         """Test that the internal tables aren't replaced when the export or
         the ZIP fails.
         """
-        for method in (self.exporter.export, self.zipper.build):
+        for method in (self.exporter.export, self.exporter.build_zip):
             with self.subTest(method=method):
                 # One step fails.
                 self.calls.reset_mock()
@@ -749,7 +748,7 @@ class ChangesExportPromotionTestCase(unittest.TestCase):
     def test_publish_failure(self) -> None:
         """Test that the promotion succeeds when publishing the file fails."""
         # The copy fails, which is logged as an error.
-        self.zipper.publish.side_effect = RuntimeError("503 Service Unavailable")
+        self.exporter.publish.side_effect = RuntimeError("503 Service Unavailable")
         with self.assertLogs(_LOG, logging.ERROR):
             self._promote()
 
