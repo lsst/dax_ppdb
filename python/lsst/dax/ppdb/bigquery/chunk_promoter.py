@@ -39,6 +39,7 @@ from google.cloud import bigquery
 from lsst.dax.apdb import ApdbTables
 
 from ..gcp import CloudEventLogger, Publisher
+from .export import ChangesExporter, ChangesZipper
 from .ppdb_bigquery import PpdbBigQuery, UpdatableField
 from .ppdb_bigquery_config import PpdbBigQueryConfig
 from .ppdb_replica_chunk_extended import ChunkStatus, PpdbReplicaChunkExtended
@@ -77,6 +78,17 @@ class ChunkPromoter:
     result_topic
         Name of the Pub/Sub topic for the message published after each
         successful promotion.
+    changes_temp_bucket
+        Name of the Cloud Storage bucket for the temporary files of the changes
+        export.
+    changes_public_bucket
+        Name of the Cloud Storage bucket to which the ZIP file of the changes
+        is published.
+
+    Notes
+    -----
+    The changes that a promotion makes are exported only if both
+    ``changes_temp_bucket`` and ``changes_public_bucket`` are given.
     """
 
     _DEFAULT_TABLE_NAMES = (
@@ -93,6 +105,8 @@ class ChunkPromoter:
         logger: CloudEventLogger,
         table_names: Sequence[str] | None = None,
         result_topic: str = _RESULT_TOPIC,
+        changes_temp_bucket: str | None = None,
+        changes_public_bucket: str | None = None,
     ):
         self._ppdb = ppdb
         self._logger = logger
@@ -107,6 +121,16 @@ class ChunkPromoter:
         self._table_refs = TableRefs(self.config)
         self._updates_manager = UpdatesManager(self.config, self._logger)
         self._publisher = Publisher(self.config.project_id, result_topic)
+
+        if (changes_temp_bucket is None) != (changes_public_bucket is None):
+            raise ChunkPromotionError("Both or neither of the changes buckets must be given")
+        self._changes_exporter: ChangesExporter | None = None
+        self._changes_zipper: ChangesZipper | None = None
+        if changes_temp_bucket is not None and changes_public_bucket is not None:
+            self._changes_exporter = ChangesExporter(self._bq_client, changes_temp_bucket, self._location)
+            self._changes_zipper = ChangesZipper(changes_temp_bucket, changes_public_bucket)
+        # Time from which to export each table's changes.
+        self._change_start_times: dict[str, datetime] = {}
 
         self._promotable_chunks: list[PpdbReplicaChunkExtended] = []
 
@@ -168,6 +192,13 @@ class ChunkPromoter:
 
         # Set the list of promotable chunks for use in the promotion phases.
         self._promotable_chunks = chunks
+
+        if self._changes_exporter is None:
+            self._logger.log_event(
+                logging.WARNING,
+                "The changes export is off, so this promotion's changes won't be exported",
+                "changes_export_off",
+            )
 
         # Execute the promotion steps in order.
         try:
@@ -342,6 +373,9 @@ class ChunkPromoter:
                 f"CREATE OR REPLACE TABLE `{promotion_table_fqn}` CLONE `{internal_table_fqn}`",
             )
 
+            if self._changes_exporter is not None:
+                self._track_changes(table_name)
+
             # Build target column list for SQL statement from the internal
             # table's schema. geo_point is copied from staging.
             target_schema = self._bq_client.get_table(internal_table_fqn).schema
@@ -365,6 +399,25 @@ class ChunkPromoter:
                 sql=sql,
             )
             self._run_job("insert_staged_to_promotion", sql, job_config=job_cfg)
+
+    def _track_changes(self, table_name: str) -> None:
+        """Enable change history on a table's promotion table, and record the
+        time from which to export its changes.
+
+        Parameters
+        ----------
+        table_name
+            Name of the table.
+        """
+        self._run_job(
+            "enable_change_history",
+            f"ALTER TABLE `{self.table_refs.promotion(table_name)}` "
+            "SET OPTIONS (enable_change_history = TRUE)",
+        )
+        # BigQuery's time, which is after the table's creation, so that
+        # CHANGES() doesn't return the cloned rows.
+        job = self._bq_client.query("SELECT CURRENT_TIMESTAMP() AS now", location=self._location)
+        self._change_start_times[table_name] = next(iter(job.result())).now
 
     def _fill_diaobject_validity_end(self) -> None:
         """Fill null ``validityEndMjdTai`` values for promoted DiaObject
@@ -518,3 +571,4 @@ class ChunkPromoter:
 
         # Reset the chunk list.
         self._promotable_chunks = []
+        self._change_start_times = {}
