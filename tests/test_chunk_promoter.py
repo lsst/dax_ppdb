@@ -658,9 +658,7 @@ class ChangesExportPromotionTestCase(unittest.TestCase):
         self.ppdb.config.fqn_for.side_effect = lambda dataset, table: f"project.{dataset.value}.{table}"
 
     def _promote(self, export: bool = True) -> None:
-        buckets = (
-            {"changes_temp_bucket": "temp", "changes_public_bucket": "public"} if export else {}
-        )
+        buckets = {"changes_temp_bucket": "temp", "changes_public_bucket": "public"} if export else {}
         promoter = ChunkPromoter(self.ppdb, CloudEventLogger(_LOG), **buckets)
         with (
             patch.object(ChunkPromoter, "_publish_success"),
