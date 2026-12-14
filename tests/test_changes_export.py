@@ -25,7 +25,7 @@ import zipfile
 from datetime import UTC, date, datetime
 from unittest.mock import MagicMock
 
-from lsst.dax.ppdb.bigquery.export import ChangesExporter, ChangesExistError, ChangesZipper
+from lsst.dax.ppdb.bigquery.export import ChangesExistError, ChangesExporter, ChangesZipper
 
 
 class _FakeBlob:
