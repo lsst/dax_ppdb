@@ -210,8 +210,7 @@ class ChunkPromoter:
 
         # Execute the promotion steps in order.
         try:
-            # A date's changes are exported once, so fail before changing
-            # anything if its file exists.
+            # Fail before any change if the date's file exists.
             if self._changes_zipper is not None:
                 self._changes_zipper.check_not_published(start_time.date())
 
@@ -224,8 +223,7 @@ class ChunkPromoter:
             # Apply record updates to the temp tables.
             self._updates_manager.apply_updates(self.promotable_chunks)
 
-            # Export the changes while they can still be read, so that a
-            # failure leaves the internal tables as they were.
+            # Export the changes while they can still be read.
             zip_name = self._export_changes(start_time)
 
             # Promote the temp tables to prod using atomic table swaps.
@@ -291,8 +289,7 @@ class ChunkPromoter:
             self._log_bigquery_job(job, "export_changes")
             prefixes.append(prefix)
 
-        # The timestamp keeps a later run on the same date from overwriting
-        # the file, which may still have to be published by hand.
+        # Named with the timestamp, so a later run doesn't overwrite it.
         zip_name = f"{folder}/ppdb-changes-{folder}-{timestamp}.zip"
         self._changes_zipper.build(prefixes, zip_name)
         self._logger.log_event(logging.INFO, "Built the changes file", "changes_file_built", name=zip_name)
@@ -436,6 +433,12 @@ class ChunkPromoter:
     def _copy_staging_to_promotion(self) -> None:
         """Build promotion tables by cloning the current internal tables and
         inserting staged rows for the promotable chunks.
+
+        Notes
+        -----
+        When the changes export is on, the time from which to export comes
+        from BigQuery and is after the table's creation, so that ``CHANGES()``
+        doesn't return the cloned rows.
         """
         job_cfg = bigquery.QueryJobConfig(
             query_parameters=[
@@ -459,8 +462,15 @@ class ChunkPromoter:
                 f"CREATE OR REPLACE TABLE `{promotion_table_fqn}` CLONE `{internal_table_fqn}`",
             )
 
+            # Enable change history, and record the time from which to export
+            # the table's changes.
             if self._changes_exporter is not None:
-                self._track_changes(table_name)
+                self._run_job(
+                    "enable_change_history",
+                    f"ALTER TABLE `{promotion_table_fqn}` SET OPTIONS (enable_change_history = TRUE)",
+                )
+                job = self._bq_client.query("SELECT CURRENT_TIMESTAMP() AS now", location=self._location)
+                self._change_start_times[table_name] = next(iter(job.result())).now
 
             # Build target column list for SQL statement from the internal
             # table's schema. geo_point is copied from staging.
@@ -485,25 +495,6 @@ class ChunkPromoter:
                 sql=sql,
             )
             self._run_job("insert_staged_to_promotion", sql, job_config=job_cfg)
-
-    def _track_changes(self, table_name: str) -> None:
-        """Enable change history on a table's promotion table, and record the
-        time from which to export its changes.
-
-        Parameters
-        ----------
-        table_name
-            Name of the table.
-        """
-        self._run_job(
-            "enable_change_history",
-            f"ALTER TABLE `{self.table_refs.promotion(table_name)}` "
-            "SET OPTIONS (enable_change_history = TRUE)",
-        )
-        # BigQuery's time, which is after the table's creation, so that
-        # CHANGES() doesn't return the cloned rows.
-        job = self._bq_client.query("SELECT CURRENT_TIMESTAMP() AS now", location=self._location)
-        self._change_start_times[table_name] = next(iter(job.result())).now
 
     def _fill_diaobject_validity_end(self) -> None:
         """Fill null ``validityEndMjdTai`` values for promoted DiaObject
