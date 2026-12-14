@@ -311,7 +311,8 @@ class ChunkPromoter:
         Notes
         -----
         Any failure is logged, not raised, because the data is already
-        promoted. The file can then be copied by hand from the temporary bucket.
+        promoted. The file can then be copied by hand from the temporary
+        bucket.
         """
         assert self._changes_exporter is not None
         try:
