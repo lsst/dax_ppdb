@@ -30,8 +30,6 @@ from datetime import date, datetime
 
 from google.cloud import bigquery, storage
 
-from ..sql_resource import SqlResource
-
 # Size of the chunks in which a Parquet file is copied into the ZIP file.
 _COPY_BYTES = 8 * 1024 * 1024
 
@@ -100,12 +98,22 @@ class ChangesExporter:
         Notes
         -----
         A table with no changes still gets one file, with the schema and no
-        rows.
+        rows. ``CHANGES()`` already returns the ``_CHANGE_TYPE``,
+        ``_CHANGE_TIMESTAMP`` and ``_CHANGE_IS_FOR_UPDATE`` columns, so they
+        aren't selected again. BigQuery requires ``overwrite`` to be true when
+        the folder holds other files, and it keeps the files that don't match
+        the URI.
         """
-        sql = SqlResource(
-            "export_changes",
-            format_args={"uri": f"gs://{self._temp_bucket.name}/{prefix}*.parquet", "table": table_fqn},
-        ).sql
+        sql = f"""
+            EXPORT DATA OPTIONS (
+              uri = 'gs://{self._temp_bucket.name}/{prefix}*.parquet',
+              format = 'PARQUET',
+              compression = 'SNAPPY',
+              overwrite = true
+            ) AS
+            SELECT * EXCEPT (geo_point)
+            FROM CHANGES(TABLE `{table_fqn}`, @start_time, NULL)
+        """
         job_config = bigquery.QueryJobConfig(
             query_parameters=[bigquery.ScalarQueryParameter("start_time", "TIMESTAMP", start_time)]
         )
