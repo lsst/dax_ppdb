@@ -166,8 +166,9 @@ class ChunkPromoter:
 
         If the changes export is on, the changes are written to a ZIP file
         before the internal tables are replaced, and the file is published
-        after every step succeeds. A failure to publish the file is logged,
-        not raised, because the promotion is already saved.
+        once the public ``DiaObject`` table is rebuilt, so a later failure
+        leaves it published. A failure to publish the file is logged, not
+        raised, because the data is already promoted.
 
         Parameters
         ----------
@@ -233,6 +234,10 @@ class ChunkPromoter:
             # containing only the most recent versions.
             self._create_diaobject_latest()
 
+            # Publish as soon as the data is live in both datasets.
+            if zip_name is not None:
+                self._publish_changes(zip_name, start_time)
+
             # Delete the staged chunks from the staging tables.
             self._delete_staged_chunks()
 
@@ -245,8 +250,6 @@ class ChunkPromoter:
         except Exception as e:
             raise ChunkPromotionError("Chunk promotion failed") from e
         else:
-            if zip_name is not None:
-                self._publish_changes(zip_name, start_time)
             self._publish_success(datetime.now(UTC))
         finally:
             # Always execute the cleanup, even if there were errors.
@@ -307,8 +310,8 @@ class ChunkPromoter:
 
         Notes
         -----
-        Any failure is logged, not raised, because the promotion is already
-        saved. The file can then be copied by hand from the temporary bucket.
+        Any failure is logged, not raised, because the data is already
+        promoted. The file can then be copied by hand from the temporary bucket.
         """
         assert self._changes_exporter is not None
         try:
