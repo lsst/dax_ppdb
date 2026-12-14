@@ -200,8 +200,16 @@ class ChunkPromoter:
                 "changes_export_off",
             )
 
+        # The export's date and file names come from the start time.
+        start_time = datetime.now(UTC).replace(microsecond=0)
+
         # Execute the promotion steps in order.
         try:
+            # A date's changes are exported once, so fail before changing
+            # anything if its file exists.
+            if self._changes_zipper is not None:
+                self._changes_zipper.check_not_published(start_time.date())
+
             # Copy prod tables to temp tables and insert staged data.
             self._copy_staging_to_promotion()
 
