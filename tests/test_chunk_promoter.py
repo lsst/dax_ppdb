@@ -21,8 +21,9 @@
 
 import logging
 import unittest
+from datetime import UTC, datetime
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pandas as pd
 from google.cloud import bigquery
@@ -38,6 +39,7 @@ from lsst.dax.ppdb.bigquery import (
     PpdbBigQuery,
     PpdbReplicaChunkExtended,
 )
+from lsst.dax.ppdb.bigquery.chunk_promoter import ChunkPromotionError
 from lsst.dax.ppdb.bigquery.ppdb_bigquery import UpdatableField
 from lsst.dax.ppdb.bigquery.sql_resource import SqlResource
 from lsst.dax.ppdb.bigquery.updates import ExpandedUpdateRecord, UpdateRecords
@@ -611,6 +613,122 @@ class FillValidityEndTestCase(unittest.TestCase):
         # Object 2: untouched
         self.assertIsNone(rows[2]["validityEndMjdTai"])
         self.assertIsNone(rows[3]["validityEndMjdTai"])
+
+
+class ChangesExportPromotionTestCase(unittest.TestCase):
+    """Test how promotion runs the changes export, with every GCP service
+    mocked.
+    """
+
+    MODULE = "lsst.dax.ppdb.bigquery.chunk_promoter"
+
+    def setUp(self) -> None:
+        """Mock the clients, and record the order of the calls."""
+        self.calls = MagicMock()
+        mocks = {}
+        for name in ("bigquery", "UpdatesManager", "Publisher", "ChangesExporter", "ChangesZipper"):
+            patcher = patch(f"{self.MODULE}.{name}")
+            mocks[name] = patcher.start()
+            self.addCleanup(patcher.stop)
+
+        client = mocks["bigquery"].Client.return_value
+        now = datetime(2026, 12, 14, 9, 30, tzinfo=UTC)
+
+        def query(sql, **kwargs):
+            self.calls.query(sql)
+            job = MagicMock(num_dml_affected_rows=0)
+            job.result.return_value = [MagicMock(now=now)]
+            return job
+
+        client.query.side_effect = query
+        client.copy_table.side_effect = lambda *args, **kwargs: self.calls.copy_table() or MagicMock()
+
+        self.exporter = mocks["ChangesExporter"].return_value
+        self.zipper = mocks["ChangesZipper"].return_value
+        for name, method in (
+            ("check", self.zipper.check_not_published),
+            ("export", self.exporter.export),
+            ("build", self.zipper.build),
+            ("publish", self.zipper.publish),
+        ):
+            self.calls.attach_mock(method, name)
+
+        self.ppdb = MagicMock()
+        self.ppdb.config.project_id = "project"
+        self.ppdb.config.fqn_for.side_effect = lambda dataset, table: f"project.{dataset.value}.{table}"
+
+    def _promote(self, export: bool = True) -> None:
+        buckets = (
+            {"changes_temp_bucket": "temp", "changes_public_bucket": "public"} if export else {}
+        )
+        promoter = ChunkPromoter(self.ppdb, CloudEventLogger(_LOG), **buckets)
+        with (
+            patch.object(ChunkPromoter, "_publish_success"),
+            patch.object(ChunkPromoter, "_recreate_search_indexes"),
+        ):
+            promoter.promote_chunks([MagicMock(id=1)])
+
+    def _names(self) -> list[str]:
+        """Return the names of the recorded calls, with queries reduced to
+        those that matter here.
+        """
+        names = []
+        for name, args, _ in self.calls.mock_calls:
+            if name != "query":
+                names.append(name)
+            elif "enable_change_history" in args[0]:
+                names.append("enable")
+            elif "INSERT INTO" in args[0]:
+                names.append("insert")
+        return names
+
+    def test_order(self) -> None:
+        """The ZIP is built before the internal tables are replaced, and
+        published after.
+        """
+        self._promote()
+        self.assertEqual(
+            self._names(),
+            ["check"]
+            + ["enable", "insert"] * 3
+            + ["export"] * 3
+            + ["build"]
+            + ["copy_table"] * 3
+            + ["publish"],
+        )
+
+    def test_export_off(self) -> None:
+        """Nothing is exported without the buckets, and a warning is logged."""
+        with self.assertLogs(_LOG, logging.WARNING):
+            self._promote(export=False)
+        self.assertEqual(self._names(), ["insert"] * 3 + ["copy_table"] * 3)
+
+    def test_file_exists(self) -> None:
+        """An existing file fails the promotion before any change."""
+        self.zipper.check_not_published.side_effect = RuntimeError("exists")
+        with self.assertRaises(ChunkPromotionError):
+            self._promote()
+        self.assertEqual(self._names(), ["check"])
+        self.ppdb.update_chunks.assert_not_called()
+
+    def test_export_or_build_failure(self) -> None:
+        """A failed export or ZIP leaves the internal tables alone."""
+        for method in (self.exporter.export, self.zipper.build):
+            with self.subTest(method=method):
+                self.calls.reset_mock()
+                method.side_effect = RuntimeError("failed")
+                with self.assertRaises(ChunkPromotionError):
+                    self._promote()
+                self.assertNotIn("copy_table", self._names())
+                self.assertNotIn("publish", self._names())
+                method.side_effect = None
+
+    def test_publish_failure(self) -> None:
+        """A failed publish is logged, not raised."""
+        self.zipper.publish.side_effect = RuntimeError("failed")
+        with self.assertLogs(_LOG, logging.ERROR):
+            self._promote()
+        self.ppdb.update_chunks.assert_called_once()
 
 
 if __name__ == "__main__":
