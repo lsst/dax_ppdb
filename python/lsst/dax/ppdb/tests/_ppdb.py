@@ -66,21 +66,42 @@ def _make_region(xyz: tuple[float, float, float] = (1.0, 1.0, -1.0)) -> Region:
 def _make_update_records(
     sources: pandas.DataFrame,
     fsources: pandas.DataFrame,
-    objects: pandas.DataFrame,
+    visit_time: astropy.time.Time,
     update_time: astropy.time.Time,
 ) -> list[ApdbUpdateRecord]:
-    """Create update records from source catalogs for testing."""
+    """Create update records from source catalogs for testing.
+
+    Parameters
+    ----------
+    sources
+        DiaSources stored at the visit.
+    fsources
+        DiaForcedSources stored at the visit.
+    visit_time
+        Time of the visit that stored the current version of each object.
+    update_time
+        Time when the updates are applied.
+
+    Returns
+    -------
+    `list` [`ApdbUpdateRecord`]
+        The update records.
+
+    Notes
+    -----
+    The APDB ignores the ``validityStartMjdTai`` of the stored objects and
+    starts each new version at the visit time, so the updates use the
+    visit time to name the current version.
+    """
     update_time_ns = int(update_time.unix_tai * 1e9)
     records: list[ApdbUpdateRecord] = []
 
-    object_id_to_validity = {
-        int(rec.diaObjectId): float(rec.validityStartMjdTai) for rec in objects.itertuples(index=False)
-    }
+    # Validity start of the objects' current version.
+    validityStartMjdTai = float(visit_time.tai.mjd)
 
     # Reassign one DIASource to SSObject.
     dia_source = sources.iloc[0]
     diaObjectId = int(dia_source["diaObjectId"])
-    validityStartMjdTai = object_id_to_validity[diaObjectId]
     records.append(
         ApdbReassignDiaSourceToSSObjectRecord(
             update_time_ns=update_time_ns,
@@ -162,7 +183,7 @@ def fill_apdb(apdb: Apdb, include_update_records: bool = False) -> None:
 
         if include_update_records and visit == (len(visits) - 1):
             # Generate a few update records.
-            update_records = _make_update_records(sources, fsources, objects, update_time)
+            update_records = _make_update_records(sources, fsources, visit_time, update_time)
 
     if include_update_records:
         chunk = ReplicaChunk.make_replica_chunk(update_time, apdb.getConfig().replica_chunk_seconds)
